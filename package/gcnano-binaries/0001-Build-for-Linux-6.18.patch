@@ -1,0 +1,199 @@
+From d3eb98741bb0a1b59987b87f3561e5a4831bff06 Mon Sep 17 00:00:00 2001
+From: Kory Maincent <kory.maincent@bootlin.com>
+Date: Thu, 10 Dec 2026 17:37:16 +0100
+Subject: [PATCH] Build for Linux 6.18
+
+Signed-off-by: Kory Maincent <kory.maincent@bootlin.com>
+---
+ gcnano-driver-stm32mp/Kbuild                  |  2 ++
+ .../default/gc_hal_kernel_allocator_dmabuf.c  | 25 +++++++++++++++--
+ .../os/linux/kernel/gc_hal_kernel_driver.c    |  4 ++-
+ .../hal/os/linux/kernel/gc_hal_kernel_linux.h |  4 +++
+ .../platform/st/gc_hal_kernel_platform_mp1.c  | 14 ++++++++++
+ .../platform/st/gc_hal_kernel_platform_mp2.c  | 27 ++++++++++++-------
+ 6 files changed, 63 insertions(+), 13 deletions(-)
+
+diff --git a/gcnano-driver-stm32mp/Kbuild b/gcnano-driver-stm32mp/Kbuild
+index fdded67..88af358 100644
+--- a/gcnano-driver-stm32mp/Kbuild
++++ b/gcnano-driver-stm32mp/Kbuild
+@@ -312,6 +312,8 @@ ifeq ($(ENABLE_VM_PASSTHROUGH),1)
+ EXTRA_CFLAGS += -DgcdENABLE_VM_PASSTHROUGH=1
+ endif
+ 
++ccflags-y  += $(EXTRA_CFLAGS)
++
+ obj-m = $(MODULE_NAME).o
+ 
+ $(MODULE_NAME)-objs  = $(OBJS)
+diff --git a/gcnano-driver-stm32mp/hal/os/linux/kernel/allocator/default/gc_hal_kernel_allocator_dmabuf.c b/gcnano-driver-stm32mp/hal/os/linux/kernel/allocator/default/gc_hal_kernel_allocator_dmabuf.c
+index 1fc68b5..30c881c 100644
+--- a/gcnano-driver-stm32mp/hal/os/linux/kernel/allocator/default/gc_hal_kernel_allocator_dmabuf.c
++++ b/gcnano-driver-stm32mp/hal/os/linux/kernel/allocator/default/gc_hal_kernel_allocator_dmabuf.c
+@@ -71,7 +71,9 @@
+ 
+ #define _GC_OBJ_ZONE gcvZONE_OS
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
++MODULE_IMPORT_NS("DMA_BUF");
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+ MODULE_IMPORT_NS(DMA_BUF);
+ #endif
+ 
+@@ -216,7 +218,13 @@ _DmabufAttach(gckALLOCATOR Allocator, gcsATTACH_DESC_PTR Desc, PLINUX_MDL Mdl)
+     if (!attachment)
+         gcmkONERROR(gcvSTATUS_NOT_SUPPORTED);
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
++    dma_resv_lock(attachment->dmabuf->resv, NULL);
+     sgt = dma_buf_map_attachment(attachment, DMA_BIDIRECTIONAL);
++    dma_resv_unlock(attachment->dmabuf->resv);
++#else
++    sgt = dma_buf_map_attachment(attachment, DMA_BIDIRECTIONAL);
++#endif
+ 
+     if (!sgt)
+         gcmkONERROR(gcvSTATUS_NOT_SUPPORTED);
+@@ -284,8 +292,15 @@ OnError:
+     if (acquiredMutex)
+         gckOS_ReleaseMutex(os, &priv->lock);
+ 
+-    if (sgt)
++    if (sgt) {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
++        dma_resv_lock(attachment->dmabuf->resv, NULL);
++        dma_buf_unmap_attachment(attachment, sgt, DMA_BIDIRECTIONAL);
++        dma_resv_unlock(attachment->dmabuf->resv);
++#else
+         dma_buf_unmap_attachment(attachment, sgt, DMA_BIDIRECTIONAL);
++#endif
++    }
+ 
+     gcmkFOOTER();
+     return status;
+@@ -308,7 +323,13 @@ _DmabufFree(gckALLOCATOR Allocator, PLINUX_MDL Mdl)
+     gcmkONERROR(gckOS_ReleaseMutex(os, &priv->lock));
+     acquiredMutex = gcvFALSE;
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
++    dma_resv_lock(buf_desc->dmabuf->resv, NULL);
+     dma_buf_unmap_attachment(buf_desc->attachment, buf_desc->sgt, DMA_BIDIRECTIONAL);
++    dma_resv_unlock(buf_desc->dmabuf->resv);
++#else
++    dma_buf_unmap_attachment(buf_desc->attachment, buf_desc->sgt, DMA_BIDIRECTIONAL);
++#endif
+ 
+     dma_buf_detach(buf_desc->dmabuf, buf_desc->attachment);
+ 
+diff --git a/gcnano-driver-stm32mp/hal/os/linux/kernel/gc_hal_kernel_driver.c b/gcnano-driver-stm32mp/hal/os/linux/kernel/gc_hal_kernel_driver.c
+index dc43cd9..f37098b 100644
+--- a/gcnano-driver-stm32mp/hal/os/linux/kernel/gc_hal_kernel_driver.c
++++ b/gcnano-driver-stm32mp/hal/os/linux/kernel/gc_hal_kernel_driver.c
+@@ -68,7 +68,9 @@
+ 
+ MODULE_DESCRIPTION("Vivante Graphics Driver");
+ MODULE_LICENSE("Dual MIT/GPL");
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
++MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+ MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
+ #endif
+ 
+diff --git a/gcnano-driver-stm32mp/hal/os/linux/kernel/gc_hal_kernel_linux.h b/gcnano-driver-stm32mp/hal/os/linux/kernel/gc_hal_kernel_linux.h
+index eb4ff31..2589a77 100644
+--- a/gcnano-driver-stm32mp/hal/os/linux/kernel/gc_hal_kernel_linux.h
++++ b/gcnano-driver-stm32mp/hal/os/linux/kernel/gc_hal_kernel_linux.h
+@@ -130,6 +130,10 @@
+ # define gcdVM_FLAGS (VM_IO | VM_DONTCOPY | VM_DONTEXPAND | VM_RESERVED)
+ #endif
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
++# define nth_page(a, b) ((a) + (b))
++#endif
++
+ /* Protection bit when mapping memory to user sapce */
+ #define gcmkPAGED_MEMROY_PROT(x) pgprot_writecombine(x)
+ 
+diff --git a/gcnano-driver-stm32mp/hal/os/linux/kernel/platform/st/gc_hal_kernel_platform_mp1.c b/gcnano-driver-stm32mp/hal/os/linux/kernel/platform/st/gc_hal_kernel_platform_mp1.c
+index 663fd92..38a2805 100644
+--- a/gcnano-driver-stm32mp/hal/os/linux/kernel/platform/st/gc_hal_kernel_platform_mp1.c
++++ b/gcnano-driver-stm32mp/hal/os/linux/kernel/platform/st/gc_hal_kernel_platform_mp1.c
+@@ -76,6 +76,12 @@
+ #define str(x) #x
+ #endif
+ 
++gceSTATUS _AdjustParam(IN gcsPLATFORM * Platform, OUT gcsMODULE_PARAMETERS *Args);
++gceSTATUS _GetPower(IN gcsPLATFORM * Platform);
++gceSTATUS _PutPower(IN gcsPLATFORM * Platform);
++gceSTATUS _SetClock(IN gcsPLATFORM * Platform, IN gctUINT32 DevIndex,IN gceCORE GPU, IN gctBOOL Enable);
++gceSTATUS _Reset(IN gcsPLATFORM * Platform, IN gctUINT32 DevIndex, IN gceCORE GPU);
++
+ struct st_priv {
+     /*  Reset management */
+     struct reset_control *rstc;
+@@ -197,6 +203,14 @@ _AdjustParam(IN gcsPLATFORM * Platform, OUT gcsMODULE_PARAMETERS *Args)
+         Args->irqs[core] = irq;
+         allocatorArray = allocatorArray_CMA_First;
+ 
++        Platform->flagBits |= gcvPLATFORM_FLAG_LIMIT_4G_ADDRESS;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 24)
++        *Args->devices[0]->dma_mask = DMA_BIT_MASK(32);
++        Args->devices[0]->coherent_dma_mask = DMA_BIT_MASK(32);
++#else
++        *Args->devices[0]->dma_mask = DMA_32BIT_MASK;
++        Args->devices[0]->coherent_dma_mask = DMA_32BIT_MASK;
++#endif
+ 
+     } else {
+         /* Register base address */
+diff --git a/gcnano-driver-stm32mp/hal/os/linux/kernel/platform/st/gc_hal_kernel_platform_mp2.c b/gcnano-driver-stm32mp/hal/os/linux/kernel/platform/st/gc_hal_kernel_platform_mp2.c
+index cb28095..80a3659 100644
+--- a/gcnano-driver-stm32mp/hal/os/linux/kernel/platform/st/gc_hal_kernel_platform_mp2.c
++++ b/gcnano-driver-stm32mp/hal/os/linux/kernel/platform/st/gc_hal_kernel_platform_mp2.c
+@@ -78,6 +78,13 @@
+ #define str(x) #x
+ #endif
+ 
++gceSTATUS _AdjustParam(IN gcsPLATFORM * Platform, OUT gcsMODULE_PARAMETERS *Args);
++gceSTATUS _SetPower( IN gcsPLATFORM * Platform, IN gctUINT32 DevIndex, IN gceCORE GPU, IN gctBOOL Enable);
++gceSTATUS _GetPower(IN gcsPLATFORM * Platform);
++gceSTATUS _PutPower(IN gcsPLATFORM * Platform);
++gceSTATUS _SetClock(IN gcsPLATFORM * Platform, IN gctUINT32 DevIndex,IN gceCORE GPU, IN gctBOOL Enable);
++gceSTATUS _Reset(IN gcsPLATFORM * Platform, IN gctUINT32 DevIndex, IN gceCORE GPU);
++
+ #if gcdENABLE_FSCALE_VAL_ADJUST && defined(CONFIG_DEVFREQ_THERMAL)
+ struct gpufreq_cooling_device {
+         int id;
+@@ -687,17 +694,17 @@ _GetPower(IN gcsPLATFORM * Platform)
+         dev_err(dev, "create gpuClockScale attr failed (%d)\n", ret);
+ 
+     if (of_find_property(dev->of_node, "#cooling-cells", NULL)) {
+-        ret = of_property_read_u32(dev->of_node, "throttle,max_state", &val);
+-        if (ret) {
+-            dev_err(dev, "gpufreq: missing throttle max state\n");
+-        } else {
+-            struct thermal_cooling_device *cdev;
++        /*
++         * throttle,max_state is always 6. To avoid reworking vivante,gc.yaml
++         * and to simplify related dt files, this value is now hard-coded.
++         */
++        val = 6;
++        struct thermal_cooling_device *cdev;
+ 
+-            cdev = device_gpu_cooling_register(dev, val);
+-            if (IS_ERR(cdev)) {
+-                dev_err(dev, "failed to register gpufreq cooling device\n");
+-                device_gpu_cooling_unregister(cdev);
+-            }
++        cdev = device_gpu_cooling_register(dev, val);
++        if (IS_ERR(cdev)) {
++            dev_err(dev, "failed to register gpufreq cooling device\n");
++            device_gpu_cooling_unregister(cdev);
+         }
+     }
+ #endif
+-- 
+2.43.0
+
